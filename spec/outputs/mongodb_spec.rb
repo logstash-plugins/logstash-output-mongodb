@@ -1,6 +1,7 @@
 # encoding: utf-8
 require_relative "../spec_helper"
 require "logstash/plugin"
+require "timeout"
 
 describe LogStash::Outputs::Mongodb do
 
@@ -80,6 +81,107 @@ describe LogStash::Outputs::Mongodb do
         expect(event).to receive(:to_hash).and_return(properties)
         expect(collection).to receive(:insert_one).with(properties.merge("_id" => "BSON::ObjectId"))
         subject.receive(event)
+      end
+    end
+
+    describe "errors" do
+      let(:properties) { { "message" => "foo" } }
+      let(:config) {{
+          "uri" => uri,
+          "database" => database,
+          "collection" => collection,
+          "retry_delay" => 0
+      }}
+      let(:duplicate_message) do
+        "[11000]: E11000 duplicate key error collection: logstash.logs index: _id_ dup key: { _id: \"1\" }"
+      end
+
+      # Never loop forever, whatever the plugin does
+      def receive_with_timeout
+        Timeout.timeout(5) { subject.receive(event) }
+      end
+
+      before(:each) do
+        allow(subject).to receive(:sleep)
+      end
+
+      it "skips duplicate key errors identified by code" do
+        calls = 0
+        allow(collection).to receive(:insert_one) do
+          calls += 1
+          raise Mongo::Error::OperationFailure.new(duplicate_message, nil, :code => 11000, :code_name => "DuplicateKey")
+        end
+        expect { receive_with_timeout }.to_not raise_error
+        expect(calls).to eq(1)
+      end
+
+      it "skips duplicate key errors identified by the message" do
+        calls = 0
+        allow(collection).to receive(:insert_one) do
+          calls += 1
+          raise StandardError, duplicate_message
+        end
+        expect { receive_with_timeout }.to_not raise_error
+        expect(calls).to eq(1)
+      end
+
+      it "skips bulk writes failing only with duplicate key errors" do
+        calls = 0
+        allow(collection).to receive(:insert_one) do
+          calls += 1
+          result = { "writeErrors" => [{ "index" => 0, "code" => 11000, "errmsg" => "E11000 duplicate key error" }] }
+          raise Mongo::Error::BulkWriteError.new(result)
+        end
+        expect { receive_with_timeout }.to_not raise_error
+        expect(calls).to eq(1)
+      end
+
+      it "retries other errors" do
+        calls = 0
+        allow(collection).to receive(:insert_one) do
+          calls += 1
+          raise Mongo::Error::OperationFailure.new("[13]: not authorized", nil, :code => 13) if calls < 3
+        end
+        expect { receive_with_timeout }.to_not raise_error
+        expect(calls).to eq(3)
+      end
+
+      it "retries bulk writes failing with other errors" do
+        calls = 0
+        allow(collection).to receive(:insert_one) do
+          calls += 1
+          if calls < 2
+            raise Mongo::Error::BulkWriteError.new({ "writeErrors" => [{ "index" => 0, "code" => 11000 }, { "index" => 1, "code" => 121 }] })
+          end
+        end
+        expect { receive_with_timeout }.to_not raise_error
+        expect(calls).to eq(2)
+      end
+
+      describe "with bulk inserts" do
+        let(:config) {{
+            "uri" => uri,
+            "database" => database,
+            "collection" => collection,
+            "retry_delay" => 0,
+            "bulk" => true,
+            "bulk_size" => 2,
+            "bulk_interval" => 60
+        }}
+
+        it "skips duplicate key errors and drops the stored batch" do
+          calls = 0
+          allow(collection).to receive(:insert_many) do
+            calls += 1
+            raise Mongo::Error::OperationFailure.new(duplicate_message, nil, :code => 11000)
+          end
+          Timeout.timeout(5) do
+            2.times { subject.receive(LogStash::Event.new(properties)) }
+            # the batch has been dropped, so a single new event doesn't flush anything
+            subject.receive(LogStash::Event.new(properties))
+          end
+          expect(calls).to eq(1)
+        end
       end
     end
   end
