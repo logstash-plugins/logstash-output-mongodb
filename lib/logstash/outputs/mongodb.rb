@@ -147,11 +147,11 @@ class LogStash::Outputs::Mongodb < LogStash::Outputs::Base
   def duplicate_key_error?(error)
     return true if error.respond_to?(:code) && error.code == DUPLICATE_KEY_CODE
     if error.is_a?(Mongo::Error::BulkWriteError)
+      # Only a duplicate if every failed document was one. The message lists all
+      # write errors, so it must not be used as a fallback here.
       write_errors = (error.result || {})['writeErrors']
-      if write_errors.is_a?(Array) && !write_errors.empty? &&
-         write_errors.all? { |we| we.is_a?(Hash) && we['code'] == DUPLICATE_KEY_CODE }
-        return true
-      end
+      return write_errors.is_a?(Array) && !write_errors.empty? &&
+             write_errors.all? { |we| we.is_a?(Hash) && we['code'] == DUPLICATE_KEY_CODE }
     end
     !!(error.message =~ /E11000/)
   end

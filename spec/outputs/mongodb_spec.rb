@@ -151,7 +151,7 @@ describe LogStash::Outputs::Mongodb do
         allow(collection).to receive(:insert_one) do
           calls += 1
           if calls < 2
-            raise Mongo::Error::BulkWriteError.new({ "writeErrors" => [{ "index" => 0, "code" => 11000 }, { "index" => 1, "code" => 121 }] })
+            raise Mongo::Error::BulkWriteError.new({ "writeErrors" => [{ "index" => 0, "code" => 11000, "errmsg" => "E11000 duplicate key error collection: test.events index: _id_ dup key" }, { "index" => 1, "code" => 121, "errmsg" => "Document failed validation" }] })
           end
         end
         expect { receive_with_timeout }.to_not raise_error
